@@ -796,6 +796,7 @@ function menuAction(a,t){
   if(a==='delType'){var id=t.getAttribute('data-id');pushLog('حذف نوع الخط «'+typeById(id).name+'»',null,'del');S.types=S.types.filter(function(x){return x.id!==id});if(curLine===id)curLine=S.types[0].id;if(curLink===id)curLink=S.types[0].id;save();renderCtx();openMenu();return}
   if(a==='syncSave'){var uv=($('#sUrl').value||'').trim(),cv=($('#sCode').value||'').trim();if(uv.indexOf('|')>0){var pp=uv.split('|');uv=pp[0];cv=pp[1]||cv}if(!cv)cv=genCode();
     t.disabled=true;enableSync(uv,cv).then(function(){toast('تم تفعيل المزامنة',2500);openMenu()},function(m){t.disabled=false;toast(String(m),5000)});return}
+  if(a==='syncNow'){t.disabled=true;toast('جاري المزامنة…',1500);syncNow().then(function(ok){t.disabled=false;toast(ok?'تمت المزامنة':'تعذرت المزامنة',2500);renderSync()});return}
   if(a==='syncOff'){disableSync();openMenu();toast('أُوقفت المزامنة. البيانات باقية على هذا الجهاز');return}
   if(a==='syncCopy'||a==='syncLink'){var tx=a==='syncCopy'?inviteCode():inviteLink();if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(tx).then(function(){toast('تم النسخ')},function(){window.prompt('انسخ:',tx)});else window.prompt('انسخ:',tx);return}
   if(a==='installApp'){if(DIP){DIP.prompt();DIP.userChoice.then(function(){DIP=null;openMenu()})}return}
@@ -808,11 +809,12 @@ function menuAction(a,t){
 
 
 /* ---------- sync: Firebase Realtime Database (REST + SSE) ---------- */
-var CK='gridlog.cfg.v2',QK='gridlog.q.v2',YK='gridlog.sy.v2';
+try{['gridlog.q.v2','gridlog.q.v2w','gridlog.sy.v2'].forEach(function(k){localStorage.removeItem(k)})}catch(e){}
+var CK='gridlog.cfg.v2',QK='gridlog.q.v3',YK='gridlog.sy.v3';
 var COLS=[['els',1],['lines',1],['links',1],['types',1],['log',1],['work',0],['blocks',0],['hov',0]];
 function lget(k,d){try{var r=localStorage.getItem(k);return r?JSON.parse(r):d}catch(e){return d}}
 function lset(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
-var CFG=lget(CK,null),PQ=lget(QK,{}),SY=lget(YK,{}),wipeFlag=!!lget(QK+'w',0),R={},es=null,st='off',stMsg='',flushing=false,dtm=0,ftm=0,rtm=0,rrq=0;
+var CFG=lget(CK,null),PQ=lget(QK,{}),SY=lget(YK,{}),wipeFlag=!!lget(QK+'w',0),R={},es=null,st='off',stMsg='',flushing=false,dtm=0,ftm=0,rtm=0,rrq=0,LS=0,LR=0,lastMeta,pulled=false,pollTm=0;
 function hash(s){var h1=0xdeadbeef,h2=0x41c6ce57,i,c;for(i=0;i<s.length;i++){c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}
   h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return (4294967296*(2097151&h2)+(h1>>>0)).toString(36)}
 function sbase(){return CFG?CFG.url+'/p/'+CFG.code+'/d':''}
@@ -825,19 +827,22 @@ function diffLocal(){
     for(id in ids){var o=m[id],sj=o===undefined?undefined:JSON.stringify(o),h=sj===undefined?undefined:hash(sj),pth=col+'/'+id;
       if(h!==b[id])PQ[pth]=sj===undefined?null:sj;else if(pth in PQ)delete PQ[pth]}});
   lset(QK,PQ);renderSync();flush()}
+function doPatch(b,body,wm){var u=b+'.json',js=JSON.stringify(body);
+  if(wm==='post')return fetch(u+'?x-http-method-override=PATCH',{method:'POST',headers:{'Content-Type':'text/plain'},body:js});
+  return fetch(u,{method:'PATCH',body:js})}
 function flush(){
   if(!CFG||flushing||!navigator.onLine)return;
   if(!Object.keys(PQ).length&&!wipeFlag){setSt(es&&es.readyState===1?'live':'conn');return}
   flushing=true;setSt('send');
   var step=wipeFlag?fetch(sbase()+'.json',{method:'DELETE'}).then(function(r){if(!r.ok)throw new Error(r.status);wipeFlag=false;lset(QK+'w',0)}):Promise.resolve();
   step.then(function(){
-    var keys=Object.keys(PQ).slice(0,150);if(!keys.length)return;var body={};keys.forEach(function(k){body[k]=PQ[k]});
-    return fetch(sbase()+'.json?x-http-method-override=PATCH',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(body)}).then(function(r){
-      if(!r.ok)throw new Error(r.status);
+    var keys=Object.keys(PQ).slice(0,150);if(!keys.length)return;var body={};keys.forEach(function(k){body[k]=PQ[k]});var mt=Date.now();body['meta/t']=mt;
+    return doPatch(sbase(),body,CFG.wm).then(function(r){
+      if(!r.ok)throw new Error(r.status);LS=Date.now();lastMeta=mt;
       keys.forEach(function(k){if(PQ[k]===body[k]){delete PQ[k];var i=k.indexOf('/'),col=k.slice(0,i),id=k.slice(i+1),b=SY[col]||(SY[col]={});if(body[k]===null)delete b[id];else b[id]=hash(body[k])}});
       lset(QK,PQ);lset(YK,SY)})
   }).then(function(){flushing=false;if(Object.keys(PQ).length||wipeFlag)flush();else setSt(es&&es.readyState===1?'live':'conn')})
-  .catch(function(e){flushing=false;var c=+(e&&e.message);setSt(c===401||c===403?'err':'off',c===401||c===403?'مرفوض: عدّل قواعد قاعدة البيانات':'');clearTimeout(ftm);ftm=setTimeout(flush,6000)})}
+  .catch(function(e){flushing=false;var c=+(e&&e.message);setSt(c===401||c===403?'err':(navigator.onLine?'err':'off'),c===401||c===403?'مرفوض: عدّل قواعد قاعدة البيانات':(navigator.onLine?'فشل الإرسال: '+String((e&&e.message)||e):''));clearTimeout(ftm);ftm=setTimeout(flush,6000)})}
 function connect(){
   disconnect();if(!CFG)return;setSt('conn');
   try{es=new EventSource(sbase()+'.json')}catch(e){setSt('err','تعذر الاتصال');return}
@@ -848,8 +853,10 @@ function connect(){
 function disconnect(){clearTimeout(rtm);if(es){try{es.close()}catch(e){}es=null}}
 function onEv(e,isPatch){var m;try{m=JSON.parse(e.data)}catch(_){return}
   var seg=String(m.path||'/').split('/').filter(Boolean),data=m.data,tl=[];
-  if(isPatch&&data&&typeof data==='object'){for(var k in data)setR(seg.concat(k.split('/').filter(Boolean)),data[k],tl)}else setR(seg,data,tl);
+  LR=Date.now();
+  if(isPatch&&data&&typeof data==='object'){flat(seg,data,tl)}else setR(seg,data,tl);
   reconcile(tl)}
+function flat(seg,val,tl){if(val&&typeof val==='object'){for(var k in val)flat(seg.concat(k.split('/').filter(Boolean)),val[k],tl)}else setR(seg,val,tl)}
 function setR(seg,val,tl){
   if(!seg.length){R=(val&&typeof val==='object')?val:{};tl.push([null,null]);return}
   var col=seg[0];
@@ -877,11 +884,22 @@ function reconcile(tl){var ch=false;
 function scheduleRender(){if(!MAP||rrq)return;rrq=setTimeout(function(){rrq=0;
   if(selRef&&((selRef.k==='el'&&!elById(selRef.id))||(selRef.k==='line'&&!lineById(selRef.id))||(selRef.k==='link'&&!linkById(selRef.id)))){selRef=null;closeSheet()}
   if(moving&&!elById(moving.id))moving=null;renderAll()},120)}
+function cnt(o){var n=0;COLS.forEach(function(c){n+=Object.keys(o[c[0]]||{}).length});return n}
+function fullPull(){if(!CFG)return Promise.resolve(false);
+  return fetch(sbase()+'.json').then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(d){
+    R=(d&&typeof d==='object')?d:{};LR=Date.now();pulled=true;if(R.meta&&R.meta.t)lastMeta=R.meta.t;reconcile([[null,null]]);cleanJunk();return true}).catch(function(e){setSt('err','تعذر جلب البيانات: '+String((e&&e.message)||e));return false})}
+function cleanJunk(){var ok={meta:1,_ping:1};COLS.forEach(function(c){ok[c[0]]=1});Object.keys(R).filter(function(k){return !ok[k]}).slice(0,20).forEach(function(k){fetch(sbase()+'/'+encodeURIComponent(k)+'.json',{method:'DELETE'}).catch(function(){});delete R[k]})}
+function pollTick(){if(!CFG||document.hidden||!navigator.onLine||flushing)return;
+  fetch(sbase()+'/meta/t.json').then(function(r){return r.ok?r.json():undefined}).then(function(v){if(v!==undefined&&v!==null&&v!==lastMeta){lastMeta=v;fullPull()}else if(!pulled)fullPull()}).catch(function(){})}
+function startPoll(){clearInterval(pollTm);pollTm=setInterval(pollTick,15000)}
+addEventListener('visibilitychange',function(){if(!document.hidden&&CFG){if(!es||es.readyState!==1)connect();pollTick();flush()}});
+function syncNow(){if(!CFG)return Promise.resolve();setSt('conn');return fullPull().then(function(ok){diffLocal();return ok})}
 function setSt(x,msg){st=x;stMsg=msg||'';renderSync()}
 function renderSync(){
   var n=Object.keys(PQ).length,t='',c='';
   if(CFG){if(st==='live'&&!n){t='متزامن';c='#16a34a'}else if(st==='send'||(n&&st!=='off'&&st!=='err')){t='إرسال '+n;c='#d97706'}else if(st==='conn'){t='يتصل…';c='#d97706'}else if(st==='err'){t='خطأ مزامنة';c='#dc2626'}else{t='بدون اتصال'+(n?' ('+n+' بانتظار الإرسال)':'');c='#6b7280'}}
   var el=$('#brandSm');if(el)el.innerHTML='الجنائن'+(t?' · <span style="color:'+c+'">● '+t+'</span>':'');
+  var dg=$('#syncDiag');if(dg&&CFG){var tm=function(x){return x?hm(x):'—'};dg.innerHTML='آخر إرسال: <b>'+tm(LS)+'</b> · آخر استلام: <b>'+tm(LR)+'</b><br>عناصر على هذا الجهاز: <b>'+cnt(S)+'</b> · على السحابة: <b>'+cnt(R)+'</b> · بانتظار الإرسال: <b>'+n+'</b>'}
   var ss=$('#syncStat');if(ss)ss.innerHTML=CFG?'<span style="color:'+c+'">● '+t+'</span>'+(stMsg?' — '+esc(stMsg):''):'المزامنة غير مفعّلة (البيانات على هذا الجهاز فقط)'}
 function parseUrl(u){u=(u||'').trim().replace(/\/+$/,'').replace(/\.json$/,'');if(/^https:\/\/[^\s\/]+$/.test(u)||/^http:\/\/localhost(:\d+)?$/.test(u))return u;return null}
 function genCode(){var a=new Uint8Array(10),o='';try{crypto.getRandomValues(a)}catch(e){for(var i=0;i<10;i++)a[i]=Math.random()*256}for(var j=0;j<10;j++)o+=(a[j]%36).toString(36);return 'g'+o}
@@ -891,16 +909,22 @@ function enableSync(url,code){
   return fetch(u+'/p/'+code+'/d.json?shallow=true').then(function(r){
     if(r.status===401||r.status===403)throw 'الصلاحيات مرفوضة: عدّل قواعد Realtime Database حسب الخطوات';
     if(!r.ok)throw 'تعذر الوصول لقاعدة البيانات ('+r.status+'). تأكد من الرابط';
-    CFG={url:u,code:code};PQ={};SY={};R={};wipeFlag=false;lset(CK,CFG);lset(QK,PQ);lset(YK,SY);lset(QK+'w',0);connect();diffLocal();return true
-  },function(){throw 'لا يوجد اتصال بالإنترنت أو الرابط خطأ'})}
-function disableSync(){disconnect();CFG=null;PQ={};SY={};R={};wipeFlag=false;try{localStorage.removeItem(CK);localStorage.removeItem(QK);localStorage.removeItem(YK);localStorage.removeItem(QK+'w')}catch(e){}st='off';renderSync()}
+    return selfTest(u,code)
+  },function(e){if(typeof e==='string')throw e;throw 'لا يوجد اتصال بالإنترنت أو الرابط خطأ'}).then(function(wm){
+    CFG={url:u,code:code,wm:wm};PQ={};SY={};R={};wipeFlag=false;lastMeta=undefined;pulled=false;lset(CK,CFG);lset(QK,PQ);lset(YK,SY);lset(QK+'w',0);connect();startPoll();setTimeout(function(){fullPull().then(diffLocal)},400);return true})}
+function selfTest(u,code){var b=u+'/p/'+code+'/d',tag='t'+Date.now();
+  function tryMode(wm){return doPatch(b,{'_ping/t':tag},wm).then(function(r){if(!r.ok)throw new Error('w'+r.status);return fetch(b+'/_ping/t.json')}).then(function(r){return r.json()}).then(function(v){return v===tag})}
+  function cleanup(){fetch(b+'/_ping.json',{method:'DELETE'}).catch(function(){})}
+  return tryMode('patch').catch(function(){return false}).then(function(ok){if(ok){cleanup();return 'patch'}
+    return tryMode('post').catch(function(){return false}).then(function(ok2){if(ok2){cleanup();return 'post'}throw 'فشل اختبار الكتابة على قاعدة البيانات. تأكد من القواعد (Rules) وأنها منشورة Publish'})})}
+function disableSync(){disconnect();clearInterval(pollTm);CFG=null;PQ={};SY={};R={};wipeFlag=false;try{localStorage.removeItem(CK);localStorage.removeItem(QK);localStorage.removeItem(YK);localStorage.removeItem(QK+'w')}catch(e){}st='off';renderSync()}
 function inviteCode(){return CFG?CFG.url+'|'+CFG.code:''}
 function inviteLink(){return CFG?location.href.split('#')[0]+'#cfg='+btoa(unescape(encodeURIComponent(inviteCode()))):''}
 addEventListener('online',function(){if(CFG){connect();flush()}});
 addEventListener('offline',function(){if(CFG)setSt('off')});
 function bootSync(){
   try{var hh=location.hash;if(hh.indexOf('#cfg=')===0){var d=decodeURIComponent(escape(atob(hh.slice(5)))).split('|');history.replaceState(null,'',location.pathname+location.search);enableSync(d[0],d[1]).then(function(){toast('تم تفعيل المزامنة من الدعوة',3000)},function(m){toast(String(m),4000)});return}}catch(e){}
-  if(CFG){connect();renderSync()}}
+  if(CFG){connect();renderSync();startPoll();setTimeout(pollTick,1500)}}
 var DIP=null;addEventListener('beforeinstallprompt',function(e){e.preventDefault();DIP=e});addEventListener('appinstalled',function(){DIP=null});
 function installHtml(){
   var sa=(window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone,ios=/iphone|ipad|ipod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
@@ -910,7 +934,7 @@ function installHtml(){
 function syncHtml(){
   var inp='<div class="field"><label for="sUrl">رابط قاعدة بيانات Firebase</label><input id="sUrl" dir="ltr" placeholder="https://اسم-المشروع-default-rtdb.firebaseio.com" value="'+esc(CFG?CFG.url:'')+'"></div><div class="field"><label for="sCode">رمز الفريق (نفس الرمز على كل الأجهزة)</label><input id="sCode" dir="ltr" placeholder="اتركه فارغاً لإنشاء رمز جديد" value="'+esc(CFG?CFG.code:'')+'"></div>';
   var help='<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">خطوات تجهيز قاعدة البيانات (مرة واحدة)</summary><ol style="line-height:1.9;padding-inline-start:20px;font-size:13.5px"><li>ادخل <b dir="ltr">console.firebase.google.com</b> بحساب Google واضغط <b>Add project</b> (عطّل Analytics).</li><li>من القائمة: <b>Build ← Realtime Database ← Create Database</b> واختر أي منطقة، وابدأ بوضع <b>Test mode</b>.</li><li>افتح تبويب <b>Rules</b> والصق التالي ثم <b>Publish</b>:<br><code dir="ltr" style="display:block;background:var(--panel2);padding:8px;border-radius:8px;font-size:12px;white-space:pre-wrap">{"rules":{"p":{"$code":{".read":true,".write":true}}}}</code></li><li>انسخ رابط قاعدة البيانات من أعلى صفحة Data (يبدأ بـ https://) والصقه هنا، واضغط <b>تفعيل</b>.</li><li>على باقي الأجهزة: اضغط <b>نسخ رمز الدعوة</b> وأرسله لهم، والصقه بخانة الرابط هناك (يفك نفسه) ثم <b>تفعيل</b>.</li></ol></details>';
-  return '<div class="sec"><h3>المزامنة بين الأجهزة والمستخدمين</h3><div id="syncStat" style="margin-bottom:8px;font-size:13.5px"></div>'+inp+'<div class="row"><button class="btn pri" data-a="syncSave">'+(CFG?'تحديث':'تفعيل المزامنة')+'</button>'+(CFG?'<button class="btn" data-a="syncCopy">نسخ رمز الدعوة</button><button class="btn" data-a="syncLink">نسخ رابط الدعوة</button><button class="btn dng" data-a="syncOff">إيقاف</button>':'')+'</div>'+help+'</div>'}
+  return '<div class="sec"><h3>المزامنة بين الأجهزة والمستخدمين</h3><div id="syncStat" style="margin-bottom:4px;font-size:13.5px"></div><div id="syncDiag" style="margin-bottom:8px;font-size:12.5px;color:var(--muted);line-height:1.7"></div>'+inp+'<div class="row"><button class="btn pri" data-a="syncSave">'+(CFG?'تحديث':'تفعيل المزامنة')+'</button>'+(CFG?'<button class="btn" data-a="syncNow">مزامنة كاملة الآن</button><button class="btn" data-a="syncCopy">نسخ رمز الدعوة</button><button class="btn" data-a="syncLink">نسخ رابط الدعوة</button><button class="btn dng" data-a="syncOff">إيقاف</button>':'')+'</div>'+help+'</div>'}
 
 /* ---------- boot ---------- */
 function renderAll(){renderDyn();updateHouses();updateBlocks();renderStats();renderCtx();renderTools();applyLayers()}
